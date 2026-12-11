@@ -1,0 +1,132 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>The Void – local chat</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Sora:wght@400;600&display=swap" rel="stylesheet">
+<style>
+:root{--bg:#f3f0fa;--surf:#fff;--text:#1d1830;--muted:#6b6482;--acc:#6b46e0;--line:#ddd6ef;--me:#e7e0fb;color-scheme:light}
+@media (prefers-color-scheme:dark){:root{--bg:#15121e;--surf:#221d30;--text:#ece8f5;--muted:#9a93ad;--acc:#a98bff;--line:#342c47;--me:#2f2645;color-scheme:dark}}
+*{box-sizing:border-box}
+html,body{height:100%;margin:0}
+body{background:var(--bg);color:var(--text);font:16px/1.55 Sora,system-ui,sans-serif;display:flex;flex-direction:column;padding:env(safe-area-inset-top,0) 0 env(safe-area-inset-bottom,0)}
+header{display:flex;align-items:center;gap:.75rem;padding:.75rem 1rem;border-bottom:1px solid var(--line)}
+h1{font-size:1.05rem;font-weight:600;margin:0;flex:1}
+#status{font-size:.8rem;color:var(--muted)}
+main{flex:1;overflow-y:auto;padding:1rem}
+.wrap{max-width:42rem;margin:0 auto}
+#setup h2{font-size:1.4rem;margin:.5rem 0 .25rem}
+#setup p{color:var(--muted);margin:.25rem 0 1rem}
+fieldset{border:1px solid var(--line);border-radius:12px;background:var(--surf);padding:1rem;margin:0 0 1rem}
+legend{font-weight:600;padding:0 .4rem}
+label{display:block;font-size:.9rem;margin:.6rem 0 .3rem}
+select,input,textarea,button{font:inherit;color:inherit}
+select,input[type=file],textarea{width:100%;background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:.6rem}
+button{background:var(--acc);color:#fff;border:0;border-radius:8px;padding:.6rem 1.1rem;font-weight:600;cursor:pointer}
+button.ghost{background:none;color:var(--muted);border:1px solid var(--line)}
+button:disabled{opacity:.5}
+:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
+progress{width:100%;height:8px;accent-color:var(--acc)}
+.msg{margin:0 0 1rem;white-space:pre-wrap;word-wrap:break-word}
+.me{background:var(--me);padding:.6rem .9rem;border-radius:14px 14px 4px 14px;margin-left:15%}
+.ai{padding:.2rem .1rem}
+.err{color:#d33}
+form{display:flex;gap:.5rem;padding:.75rem 1rem;border-top:1px solid var(--line);background:var(--surf)}
+form textarea{resize:none;height:3rem}
+[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<header><h1>The Void</h1><span id="status">No model loaded</span><button class="ghost" id="clear" hidden>New chat</button></header>
+<main><div class="wrap">
+<section id="setup">
+<h2>Run a model in your browser</h2>
+<p>Everything runs on this device. Once a model is loaded, no internet is needed.</p>
+<fieldset><legend>Use a .gguf file on your phone</legend>
+<input type="file" id="file" accept=".gguf">
+</fieldset>
+<fieldset><legend>Or download one</legend>
+<select id="preset">
+<option value="https://huggingface.co/bartowski/Qwen2.5-1.5B-Instruct-GGUF/resolve/main/Qwen2.5-1.5B-Instruct-Q4_K_M.gguf">Qwen2.5 1.5B (1.1 GB)</option>
+<option value="https://huggingface.co/bartowski/SmolLM2-1.7B-Instruct-Uncensored-GGUF/resolve/main/SmolLM2-1.7B-Instruct-Uncensored-Q4_K_M.gguf">SmolLM2 1.7B Uncensored (1.0 GB)</option>
+<option value="https://huggingface.co/bartowski/gemma-2-2b-it-abliterated-GGUF/resolve/main/gemma-2-2b-it-abliterated-Q4_K_M.gguf">Gemma 2 2B Abliterated (1.6 GB)</option>
+</select>
+<p style="font-size:.85rem;margin:.5rem 0 0">Downloaded once, then kept in browser storage.</p>
+</fieldset>
+<label for="ctx">Memory (context length)</label>
+<select id="ctx"><option>1024</option><option selected>2048</option><option>4096</option></select>
+<p></p>
+<button id="load">Load model</button>
+<div id="prog" hidden><p id="progtext"></p><progress id="bar" max="1" value="0"></progress></div>
+</section>
+<section id="chat" hidden></section>
+</div></main>
+<form id="ask" hidden><textarea id="input" placeholder="Message" aria-label="Message"></textarea><button id="send">Send</button></form>
+<script type="module">
+const $ = id => document.getElementById(id);
+let wllama;
+try {
+  const { Wllama } = await import('https://cdn.jsdelivr.net/npm/@wllama/wllama@3.6.1/esm/index.js');
+  wllama = new Wllama({ default: 'https://cdn.jsdelivr.net/npm/@wllama/wllama@3.6.1/esm/wasm/wllama.wasm' }, { allowOffline: true });
+  $('status').textContent = 'Engine ready – no model loaded';
+} catch (e) {
+  $('status').textContent = 'Engine failed to load';
+  $('prog').hidden = false;
+  $('progtext').innerHTML = '<span class="err">Engine failed to load: ' + e.message + '</span>';
+  $('load').disabled = true;
+}
+let history = [], busy = false, stopReq = false;
+
+$('load').onclick = async () => {
+  const n_ctx = +$('ctx').value, file = $('file').files[0];
+  $('load').disabled = true; $('prog').hidden = false;
+  try {
+    if (file) {
+      $('progtext').textContent = 'Loading ' + file.name + '…';
+      await wllama.loadModel([file], { n_ctx });
+    } else {
+      const sel = $('preset'); $('progtext').textContent = 'Downloading ' + sel.selectedOptions[0].text + '…';
+      await wllama.loadModelFromUrl(sel.value, { n_ctx, progressCallback: ({ loaded, total }) => {
+        $('bar').value = total ? loaded / total : 0;
+        $('progtext').textContent = `Downloading… ${(loaded/1e9).toFixed(2)} / ${(total/1e9).toFixed(2)} GB`;
+      }});
+    }
+    $('setup').hidden = true; $('chat').hidden = false; $('ask').hidden = false; $('clear').hidden = false;
+    $('status').textContent = file ? file.name : $('preset').selectedOptions[0].text;
+  } catch (e) {
+    $('progtext').innerHTML = '<span class="err">Couldn’t load the model: ' + e.message + '. A smaller model or shorter memory usually fixes this.</span>';
+    $('load').disabled = false;
+  }
+};
+
+function add(cls, text) {
+  const d = document.createElement('div'); d.className = 'msg ' + cls; d.textContent = text;
+  $('chat').append(d); d.scrollIntoView({ block: 'end' }); return d;
+}
+
+$('ask').onsubmit = async e => {
+  e.preventDefault();
+  if (busy) { stopReq = true; return; }
+  const text = $('input').value.trim(); if (!text) return;
+  $('input').value = ''; add('me', text); history.push({ role: 'user', content: text });
+  if (history.length > 12) history = history.slice(-12);
+  const out = add('ai', '…'); busy = true; stopReq = false; $('send').textContent = 'Stop';
+  let reply = '';
+  try {
+    const stream = await wllama.createChatCompletion({ messages: history, max_tokens: 512, temperature: 0.7, stream: true });
+    for await (const chunk of stream) {
+      if (stopReq) break;
+      reply += chunk.choices?.[0]?.delta?.content ?? '';
+      out.textContent = reply; out.scrollIntoView({ block: 'end' });
+    }
+  } catch (err) { out.innerHTML = '<span class="err">Generation failed: ' + err.message + '</span>'; }
+  history.push({ role: 'assistant', content: reply });
+  busy = false; $('send').textContent = 'Send';
+};
+$('input').onkeydown = e => { if (e.key === 'Enter' && !e.shiftKey && innerWidth > 700) { e.preventDefault(); $('ask').requestSubmit(); } };
+$('clear').onclick = () => { if (!busy) { history = []; $('chat').innerHTML = ''; } };
+</script>
+</body>
+</html>
